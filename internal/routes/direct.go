@@ -638,7 +638,8 @@ func getDirectStreamRoute(logger *zap.Logger, authService *streamauth.Service) g
 			if err != nil {
 				// Check if the error is due to client disconnection
 				if ctx.Request.Context().Err() != nil {
-					logger.Warn("Client disconnected during stream",
+					// Normal on every player seek/stop — keep it out of the default log.
+					logger.Debug("Client disconnected during stream",
 						zap.Int("messageID", messageID),
 						zap.Int64("bytesWritten", bytesWritten),
 						zap.Int64("expectedBytes", contentLength),

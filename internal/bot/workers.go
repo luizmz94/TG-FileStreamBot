@@ -28,6 +28,7 @@ type WorkerMetrics struct {
 	MetadataFailures    int64     // Total metadata/channel-access fetch failures (lifetime)
 	ConsecutiveFailures int32     // Consecutive metadata fetch failures; reset on any success
 	RacesLost           int64     // Metadata races this worker entered but lost (cancelled by a faster bot)
+	LastFailureUnixNano int64     // When the most recent metadata failure happened (0 = never)
 }
 
 type Worker struct {
@@ -105,6 +106,14 @@ const unhealthyFailureCap = 5
 // and self-heal. This only affects worker *selection*, never the stream path.
 const unhealthyWeight = 50000
 
+// unhealthyDecay is how long a failure streak keeps penalizing a worker. Without
+// it, a penalized worker is never selected, so it never gets the success that
+// would clear the streak — one transient Telegram hiccup (e.g. a -503 Timeout
+// hitting many bots at once) could shrink the pool to a couple of bots forever.
+// After the decay window the worker rejoins rotation; a real failure
+// re-penalizes it immediately.
+const unhealthyDecay = 2 * time.Minute
+
 // RecordFetchSuccess clears the consecutive-failure counter after a worker
 // successfully reaches the channel (or confirms the message simply isn't there).
 func (w *Worker) RecordFetchSuccess() {
@@ -117,11 +126,27 @@ func (w *Worker) RecordFetchSuccess() {
 func (w *Worker) RecordFetchFailure() {
 	atomic.AddInt64(&w.metrics.MetadataFailures, 1)
 	atomic.AddInt32(&w.metrics.ConsecutiveFailures, 1)
+	atomic.StoreInt64(&w.metrics.LastFailureUnixNano, time.Now().UnixNano())
 }
 
-// GetConsecutiveFailures returns the current consecutive metadata-failure count.
+// effectiveConsecutiveFailures returns the failure streak that still counts,
+// i.e. 0 once the last failure is older than unhealthyDecay.
+func (w *Worker) effectiveConsecutiveFailures() int32 {
+	cf := atomic.LoadInt32(&w.metrics.ConsecutiveFailures)
+	if cf <= 0 {
+		return 0
+	}
+	last := atomic.LoadInt64(&w.metrics.LastFailureUnixNano)
+	if last != 0 && time.Since(time.Unix(0, last)) > unhealthyDecay {
+		return 0
+	}
+	return cf
+}
+
+// GetConsecutiveFailures returns the consecutive metadata-failure count that is
+// still in effect (expired streaks report 0).
 func (w *Worker) GetConsecutiveFailures() int32 {
-	return atomic.LoadInt32(&w.metrics.ConsecutiveFailures)
+	return w.effectiveConsecutiveFailures()
 }
 
 // GetMetadataFailures returns the lifetime metadata-failure count.
@@ -143,7 +168,7 @@ func (w *Worker) GetRacesLost() int64 {
 
 // unhealthyPenalty returns the load-balancing score penalty for this worker.
 func (w *Worker) unhealthyPenalty() float64 {
-	cf := atomic.LoadInt32(&w.metrics.ConsecutiveFailures)
+	cf := w.effectiveConsecutiveFailures()
 	if cf <= 0 {
 		return 0
 	}
@@ -166,7 +191,8 @@ func (w *Worker) GetMetrics() WorkerMetrics {
 		StartTime:           w.metrics.StartTime,
 		LastRequestTime:     w.metrics.LastRequestTime,
 		MetadataFailures:    atomic.LoadInt64(&w.metrics.MetadataFailures),
-		ConsecutiveFailures: atomic.LoadInt32(&w.metrics.ConsecutiveFailures),
+		ConsecutiveFailures: w.effectiveConsecutiveFailures(),
+		LastFailureUnixNano: atomic.LoadInt64(&w.metrics.LastFailureUnixNano),
 		RacesLost:           atomic.LoadInt64(&w.metrics.RacesLost),
 	}
 }

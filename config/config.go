@@ -38,6 +38,8 @@ const (
 	defaultStreamSessionCookieSec    bool   = true
 	defaultStreamSessionCookieDomain string = ""
 	defaultDirectRaceWorkers         int    = 2
+	defaultStreamChunkTimeoutSec     int    = 20
+	defaultStreamChunkMaxRetries     int    = 3
 )
 
 // defaultCORSAllowedDomains is empty by default; set CORS_ALLOWED_DOMAINS in the
@@ -63,6 +65,8 @@ var ValueOf = &config{
 	StreamSessionCookieSecure:   defaultStreamSessionCookieSec,
 	StreamSessionCookieDomain:   defaultStreamSessionCookieDomain,
 	DirectRaceWorkers:           defaultDirectRaceWorkers,
+	StreamChunkTimeoutSec:       defaultStreamChunkTimeoutSec,
+	StreamChunkMaxRetries:       defaultStreamChunkMaxRetries,
 	CORSAllowedDomains:          defaultCORSAllowedDomains,
 }
 
@@ -110,6 +114,10 @@ type config struct {
 	StreamSessionCookieSecure   bool   `envconfig:"STREAM_SESSION_COOKIE_SECURE" default:"true"`
 	StreamSessionCookieDomain   string `envconfig:"STREAM_SESSION_COOKIE_DOMAIN" default:""`
 	DirectRaceWorkers           int    `envconfig:"DIRECT_RACE_WORKERS" default:"2"`
+	// StreamChunkTimeoutSec bounds each upload.getFile attempt (one 1 MB chunk).
+	StreamChunkTimeoutSec int `envconfig:"STREAM_CHUNK_TIMEOUT_SEC" default:"20"`
+	// StreamChunkMaxRetries is the total attempts per chunk on transient errors.
+	StreamChunkMaxRetries int `envconfig:"STREAM_CHUNK_MAX_RETRIES" default:"3"`
 	// CORSAllowedDomains: comma-separated list of hostnames allowed as browser
 	// origins (e.g. "example.com,cdn.example.com"). A request Origin matches when
 	// its host equals a listed domain or is a subdomain of it. localhost/127.0.0.1

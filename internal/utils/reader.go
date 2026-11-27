@@ -2,13 +2,25 @@ package utils
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
+	"time"
+
+	"EverythingSuckz/fsb/config"
 
 	"github.com/celestix/gotgproto"
 	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
 	"go.uber.org/zap"
+)
+
+// Backoff between chunk retries. Kept short on purpose: by the time a chunk is
+// retried the HTTP headers are already sent and the player is waiting.
+const (
+	chunkRetryInitialBackoff = 200 * time.Millisecond
+	chunkRetryMaxBackoff     = 2 * time.Second
 )
 
 type telegramReader struct {
@@ -122,27 +134,100 @@ func (r *telegramReader) Read(p []byte) (n int, err error) {
 	return n, nil
 }
 
-func (r *telegramReader) chunk(offset int64, limit int64) ([]byte, error) {
+// isRetryableChunkError reports whether a failed upload.getFile is worth
+// retrying on the same bot. Transient failures (per-attempt timeout, Telegram
+// internal errors such as "-503 Timeout", network errors) are retried. Request
+// errors (4xx, e.g. FILE_REFERENCE_EXPIRED) are not: they won't fix themselves
+// and the caller has its own recovery (metadata refetch). FLOOD_WAIT is already
+// handled by the floodwait middleware.
+func isRetryableChunkError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	if rpcErr, ok := tgerr.As(err); ok {
+		return rpcErr.Code < 0 || rpcErr.Code >= 500
+	}
+	return true // deadline exceeded, connection errors, etc.
+}
 
-	req := &tg.UploadGetFileRequest{
+// chunk fetches one block, bounding each attempt with STREAM_CHUNK_TIMEOUT_SEC
+// and retrying transient failures up to STREAM_CHUNK_MAX_RETRIES attempts.
+// The reader runs on a background context (see CLAUDE.md), so without this a
+// stalled RPC would hang the response forever and a single transient error
+// would cut the stream mid-way.
+func (r *telegramReader) chunk(offset int64, limit int64) ([]byte, error) {
+	attempts := config.ValueOf.StreamChunkMaxRetries
+	if attempts < 1 {
+		attempts = 1
+	}
+	timeout := time.Duration(config.ValueOf.StreamChunkTimeoutSec) * time.Second
+	backoff := chunkRetryInitialBackoff
+
+	var lastErr error
+	for attempt := 1; attempt <= attempts; attempt++ {
+		data, err := r.chunkOnce(offset, limit, timeout)
+		if err == nil {
+			if attempt > 1 {
+				r.log.Info("Chunk fetched after retry",
+					zap.Int64("offset", offset),
+					zap.Int("attempt", attempt))
+			}
+			return data, nil
+		}
+		lastErr = err
+
+		if attempt == attempts || !isRetryableChunkError(err) {
+			break
+		}
+		r.log.Warn("Transient error fetching chunk, retrying",
+			zap.Int64("offset", offset),
+			zap.Int("attempt", attempt),
+			zap.Duration("backoff", backoff),
+			zap.Error(err))
+
+		select {
+		case <-time.After(backoff):
+		case <-r.ctx.Done():
+			return nil, r.ctx.Err()
+		}
+		backoff *= 2
+		if backoff > chunkRetryMaxBackoff {
+			backoff = chunkRetryMaxBackoff
+		}
+	}
+
+	r.log.Error("Failed to fetch chunk from Telegram",
+		zap.Int64("offset", offset),
+		zap.Int64("limit", limit),
+		zap.Error(lastErr))
+	return nil, fmt.Errorf("telegram API error at offset %d: %w", offset, lastErr)
+}
+
+func (r *telegramReader) chunkOnce(offset int64, limit int64, timeout time.Duration) ([]byte, error) {
+	ctx := r.ctx
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(r.ctx, timeout)
+		defer cancel()
+	}
+
+	res, err := r.client.API().UploadGetFile(ctx, &tg.UploadGetFileRequest{
 		Offset:   offset,
 		Limit:    int(limit),
 		Location: r.location,
-	}
-
-	res, err := r.client.API().UploadGetFile(r.ctx, req)
-
+	})
 	if err != nil {
-		r.log.Error("Failed to fetch chunk from Telegram",
-			zap.Int64("offset", offset),
-			zap.Int64("limit", limit),
-			zap.Error(err))
-		return nil, fmt.Errorf("telegram API error at offset %d: %w", offset, err)
+		return nil, err
 	}
 
 	switch result := res.(type) {
 	case *tg.UploadFile:
 		return result.Bytes, nil
+	case *tg.UploadFileCDNRedirect:
+		return nil, fmt.Errorf("CDN redirect not supported (redirect to DC %d)", result.DCID)
 	default:
 		return nil, fmt.Errorf("unexpected response type %T", result)
 	}

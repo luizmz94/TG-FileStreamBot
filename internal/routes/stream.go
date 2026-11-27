@@ -130,6 +130,10 @@ func getStreamRoute(ctx *gin.Context) {
 	if r.Method != "HEAD" {
 		lr, _ := utils.NewTelegramReader(bgCtx, worker.Client, file.Location, start, end, contentLength)
 		if _, err := io.CopyN(w, lr, contentLength); err != nil {
+			if ctx.Request.Context().Err() != nil {
+				log.Debug("Client disconnected during stream", zap.Error(err))
+				return
+			}
 			log.Error("Error while copying stream", zap.Error(err))
 		}
 	}
