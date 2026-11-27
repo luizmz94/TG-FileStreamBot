@@ -64,12 +64,41 @@ func NewTelegramReader(
 		client:        client,
 		start:         start,
 		end:           end,
-		chunkSize:     int64(1024 * 1024),
+		chunkSize:     chunkSizeForRange(start, end),
 		contentLength: contentLength,
 	}
 	r.log.Sugar().Debug("Start")
 	r.next = r.partStream()
 	return r, nil
+}
+
+const (
+	maxChunkSize = int64(1024 * 1024) // upload.getFile hard maximum
+	minChunkSize = int64(4 * 1024)    // upload.getFile minimum granularity
+)
+
+// chunkSizeForRange picks the upload.getFile limit for a byte range.
+//
+// A single getFile call is serial per connection, so its latency grows with
+// the bytes requested: a full 1 MB block costs ~0.7-0.8 s even when the client
+// only asked for 2 bytes. Players issue many tiny ranges before playback
+// (bytes=0-1 probes, moov atom lookups, seeks), so when the whole range fits
+// inside one smaller aligned block we fetch just that block.
+//
+// Telegram's constraints hold for every power of two in [4 KB, 1 MB]: offset
+// and limit are multiples of 4 KB, 1 MB is divisible by limit, and an aligned
+// block never crosses a 1 MB boundary. Ranges that don't fit in one 1 MB
+// block keep the 1 MB chunk size (best throughput for continuous transfers).
+func chunkSizeForRange(start, end int64) int64 {
+	if end < start {
+		return maxChunkSize
+	}
+	for size := minChunkSize; size < maxChunkSize; size *= 2 {
+		if start/size == end/size {
+			return size
+		}
+	}
+	return maxChunkSize
 }
 
 // startPrefetch kicks off an async fetch of the next chunk

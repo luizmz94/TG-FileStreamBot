@@ -38,7 +38,7 @@ const (
 	defaultStreamSessionCookieSec    bool   = true
 	defaultStreamSessionCookieDomain string = ""
 	defaultDirectRaceWorkers         int    = 2
-	defaultStreamChunkTimeoutSec     int    = 20
+	defaultStreamChunkTimeoutSec     int    = 10
 	defaultStreamChunkMaxRetries     int    = 3
 )
 
@@ -115,7 +115,7 @@ type config struct {
 	StreamSessionCookieDomain   string `envconfig:"STREAM_SESSION_COOKIE_DOMAIN" default:""`
 	DirectRaceWorkers           int    `envconfig:"DIRECT_RACE_WORKERS" default:"2"`
 	// StreamChunkTimeoutSec bounds each upload.getFile attempt (one 1 MB chunk).
-	StreamChunkTimeoutSec int `envconfig:"STREAM_CHUNK_TIMEOUT_SEC" default:"20"`
+	StreamChunkTimeoutSec int `envconfig:"STREAM_CHUNK_TIMEOUT_SEC" default:"10"`
 	// StreamChunkMaxRetries is the total attempts per chunk on transient errors.
 	StreamChunkMaxRetries int `envconfig:"STREAM_CHUNK_MAX_RETRIES" default:"3"`
 	// CORSAllowedDomains: comma-separated list of hostnames allowed as browser
